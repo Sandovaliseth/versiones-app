@@ -14,7 +14,6 @@ import { CrearVersionData } from '@/components/versiones/types';
 import VerVersionModal from '@/components/versiones/VerVersionModal';
 import EditarVersionModal from '@/components/versiones/EditarVersionModal';
 import ConfirmDialog from '@/components/common/ConfirmDialog';
-import { mockVersiones, mockStats, USE_MOCK_DATA } from '@/data/mockData';
 import { storageService } from '@/services/storageService';
 import { useToastContext } from '@/components/layout/MainLayout';
 
@@ -65,73 +64,47 @@ const Dashboard = () => {
         return;
       }
 
-      if (USE_MOCK_DATA) {
-        // Usar datos mock para desarrollo
-        console.log('📊 Inicializando con datos mock');
-        await new Promise(resolve => setTimeout(resolve, 500));
-        
-        setVersiones(mockVersiones);
-        setStats(mockStats);
-        return;
-      } else {
-        // Cargar datos reales del backend
-        const [versionesResponse] = await Promise.all([
-          versionService.getVersions()
-        ]);
-        
-        const versionesData = versionesResponse.content;
-        
-        // Guardar en localStorage
-        storageService.saveVersiones(versionesData);
-        
-        setVersiones(versionesData);
-        
-        // Calcular estadísticas desde los datos
-        const statsData: DashboardStats = {
+      // Si no hay datos locales, intentar leer del backend (sin sembrar datos demo).
+      const versionesResponse = await versionService.getVersions();
+      const versionesData = Array.isArray(versionesResponse?.content) ? versionesResponse.content : [];
+
+      setVersiones(versionesData);
+
+      const statsData: DashboardStats = {
+        versiones: {
+          totalVersiones: versionesData.length,
+          versionesPorEstado: versionesData.reduce((acc: Record<VersionEstado, number>, version: Version) => {
+            acc[version.estado] = (acc[version.estado] || 0) + 1;
+            return acc;
+          }, {} as Record<VersionEstado, number>),
+          versionesRecientes: versionesData.slice(0, 5),
+          artefactosPorTipo: { bin: 0, pkg: 0, doc: 0 }
+        },
+        actividad: [],
+        trabajosPendientes: versionesData.filter(v => v.estado === 'Draft' || v.estado === 'Ready').length
+      };
+
+      setStats(statsData);
+    } catch (error) {
+      console.error('Error cargando dashboard:', error);
+      setVersiones(storedVersiones || []);
+      setStats(
+        storedStats || {
           versiones: {
-            totalVersiones: versionesData.length,
-            versionesPorEstado: versionesData.reduce((acc: Record<VersionEstado, number>, version: Version) => {
-              acc[version.estado] = (acc[version.estado] || 0) + 1;
-              return acc;
-            }, {} as Record<VersionEstado, number>),
-            versionesRecientes: versionesData.slice(0, 5),
+            totalVersiones: storedVersiones?.length || 0,
+            versionesPorEstado: {
+              Draft: 0,
+              Ready: 0,
+              Published: 0,
+              Sealed: 0
+            },
+            versionesRecientes: [],
             artefactosPorTipo: { bin: 0, pkg: 0, doc: 0 }
           },
           actividad: [],
-          trabajosPendientes: versionesData.filter(v => 
-            v.estado === 'Draft' || v.estado === 'Ready'
-          ).length
-        };
-        
-        storageService.saveStats(statsData);
-        setStats(statsData);
-      }
-    } catch (error) {
-      console.error('Error cargando dashboard:', error);
-      if (USE_MOCK_DATA) {
-        console.log('📄 Fallback a datos mock por error de conexión');
-        setVersiones(mockVersiones);
-        setStats(mockStats);
-      } else {
-        setVersiones(storedVersiones || []);
-        setStats(
-          storedStats || {
-            versiones: {
-              totalVersiones: storedVersiones?.length || 0,
-              versionesPorEstado: {
-                Draft: 0,
-                Ready: 0,
-                Published: 0,
-                Sealed: 0
-              },
-              versionesRecientes: [],
-              artefactosPorTipo: { bin: 0, pkg: 0, doc: 0 }
-            },
-            actividad: [],
-            trabajosPendientes: 0
-          }
-        );
-      }
+          trabajosPendientes: 0
+        }
+      );
     } finally {
       setLoading(false);
     }
@@ -168,14 +141,20 @@ const Dashboard = () => {
 
   const handleCrearVersion = async (versionData: CrearVersionData) => {
     try {
+      const cliente = (versionData.cliente || '').trim();
+      const responsable = (versionData.responsable || '').trim();
+      if (!cliente) {
+        throw new Error('Debe indicar el cliente.');
+      }
+
       // Crear nueva versiÃ³n usando el servicio de persistencia
       const nuevaVersion = storageService.addVersion({
-        cliente: versionData.cliente || 'Sistema Principal',
-        nombre: versionData.nombreVersionCliente || `VersiÃ³n ${versionData.versionBase}`,
-        numeroVersion: versionData.versionBase || '1.0.0',
+        cliente,
+        nombre: versionData.nombreVersionCliente || `Versión ${versionData.versionBase}`,
+        numeroVersion: versionData.versionBase || '',
         buildYyyymmdd: versionData.build || new Date().toISOString().slice(0, 10).replace(/-/g, ''),
         estado: 'Draft' as VersionEstado,
-        responsable: versionData.responsable || 'Usuario'
+        responsable
       });
 
       console.log('âœ… VersiÃ³n creada exitosamente:', nuevaVersion);

@@ -146,13 +146,12 @@ cd backend/versions-backend
 
 ```bash
 cd frontend
-npm run desktop
+npm run preview
 ```
 
 Esto ejecuta:
 1. `npm run build` → Compila TypeScript + Vite
-2. `npm run pack` → Empaqueta en `.exe` (carpeta `dist-electron/`)
-3. `npm run start` → Ejecuta el instalable
+2. Abre Electron en modo producción cargando `dist/index.html`
 
 ### Comandos disponibles
 
@@ -160,9 +159,9 @@ Esto ejecuta:
 |---------|-------------|
 | `npm run dev` | Desarrollo con Electron + hot-reload |
 | `npm run build` | Compila el código para producción |
-| `npm run pack` | Empaqueta en ejecutable `.exe` |
-| `npm run start` | Ejecuta el `.exe` empaquetado |
-| `npm run desktop` | Flujo completo: build + pack + start |
+| `npm run preview` | Producción local: build + ejecuta Electron (sin empaquetar .exe) |
+| `npm run prod` | Alias de `npm run preview` |
+| `npm run desktop` | Alias de `npm run preview` |
 | `npm run clean` | Limpia carpetas `dist/` y `dist-electron/` |
 
 ---

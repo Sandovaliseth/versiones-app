@@ -18,13 +18,14 @@ CREATE TABLE IF NOT EXISTS job_queue (
     'CAPTURE_WIKI_SCREENSHOT','PACKAGE_EVIDENCE'
   )),
   job_key TEXT NOT NULL,
-  payload_json TEXT NOT NULL,
+  payload_json TEXT,
   status TEXT NOT NULL CHECK (status IN ('PENDING','RUNNING','OK','ERROR')),
   priority TEXT NOT NULL CHECK (priority IN ('LOW','NORMAL','HIGH')),
-  attempt INTEGER DEFAULT 0,
+  attempt INTEGER NOT NULL DEFAULT 0,
   output_json TEXT,
   error_msg TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT,
-  FOREIGN KEY (version_id) REFERENCES version(id)
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (version_id) REFERENCES version(id),
+  UNIQUE (job_key)
 );

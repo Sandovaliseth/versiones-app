@@ -6,14 +6,19 @@
   "description": "Frontend moderno para sistema de gestión de versiones con React 18 + TypeScript + Vite",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "concurrently \"cross-env BROWSER=none vite\" \"wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .\"",
+    "dev": "concurrently \"cross-env BROWSER=none vite\" \"wait-on tcp:5173 && cross-env NODE_ENV=development electron .\"",
     "build": "cross-env NODE_ENV=production tsc && vite build --logLevel silent",
+    "preview": "npm run build && cross-env NODE_ENV=production electron .",
+    "prod": "npm run preview",
     "clean": "node -e \"const fs=require('fs');['dist','dist-electron'].forEach(d=>{try{fs.rmSync(d,{recursive:true,force:true})}catch(e){}});console.log('✅ Limpieza completada')\"",
-    "pack": "node scripts/create-icon.cjs && npx electron-packager . \"Gestor de Versiones\" --platform=win32 --arch=x64 --out=dist-electron --overwrite --icon=electron/icon.ico --asar --prune=true",
-    "start": "node -e \"require('child_process').spawn('.\\\\dist-electron\\\\Gestor de Versiones-win32-x64\\\\Gestor de Versiones.exe',{detached:true,stdio:'ignore'}).unref();console.log('✅ Aplicación iniciada')\"",
-    "desktop": "npm run build && npm run pack && npm run start"
+    "desktop": "npm run preview"
   },
   "dependencies": {
+    "@fontsource/exo-2": "^5.2.6",
+    "@fontsource/inter": "^5.2.6",
+    "@fontsource/nunito": "^5.2.6",
+    "@fontsource/orbitron": "^5.2.6",
+    "@fontsource/quicksand": "^5.2.6",
     "@headlessui/react": "^1.7.17",
     "@heroicons/react": "^2.0.18",
     "@hookform/resolvers": "^3.3.2",
@@ -43,9 +48,6 @@
     "concurrently": "^9.2.1",
     "cross-env": "^10.1.0",
     "electron": "^38.2.2",
-    "electron-builder": "^26.0.12",
-    "electron-packager": "^16.0.0",
-    "electron-winstaller": "^5.0.0",
     "eslint": "^8.53.0",
     "eslint-plugin-react-hooks": "^4.6.0",
     "eslint-plugin-react-refresh": "^0.4.4",

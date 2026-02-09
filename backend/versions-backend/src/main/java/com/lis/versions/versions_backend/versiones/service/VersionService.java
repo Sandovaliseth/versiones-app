@@ -3,6 +3,8 @@ package com.lis.versions.versions_backend.versiones.service;
 import com.lis.versions.versions_backend.versiones.api.Dtos;
 import com.lis.versions.versions_backend.versiones.domain.*;
 import com.lis.versions.versions_backend.versiones.repo.*;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,6 +37,17 @@ public class VersionService {
 
     private static String now() {
         return LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<VersionEntity> listar(Pageable pageable) {
+        return versionRepository.findAll(pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public VersionEntity obtener(String versionId) {
+        return versionRepository.findById(versionId)
+                .orElseThrow(() -> new ServiceException(404, "VERSION_NO_ENCONTRADA", "Versión no encontrada"));
     }
 
     @Transactional

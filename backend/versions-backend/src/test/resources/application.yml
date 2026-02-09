@@ -1,0 +1,12 @@
+spring:
+  datasource:
+    url: jdbc:sqlite:./data/versiones_test.db
+    driver-class-name: org.sqlite.JDBC
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    database-platform: org.hibernate.community.dialect.SQLiteDialect
+    open-in-view: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration_v2

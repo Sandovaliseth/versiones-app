@@ -8,6 +8,7 @@ export default defineConfig({
   base: './', // Importante para Electron: rutas relativas
   server: {
     port: 5173, // Puerto estándar de Vite
+    strictPort: true,
     host: true,
     proxy: {
       '/api': {

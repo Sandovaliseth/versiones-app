@@ -34,7 +34,7 @@ export function useNotifications() {
           ...n,
           timestamp: new Date(n.timestamp)
         }));
-        console.log('📥 Notificaciones cargadas del historial:', withDates.length);
+        // Evitar ruido en consola en uso normal
         return withDates;
       }
     } catch (error) {

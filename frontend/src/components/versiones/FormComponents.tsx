@@ -335,7 +335,22 @@ export const PathField: React.FC<PathFieldProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleBrowse = () => {
-    // Abrir el selector de carpetas nativo
+    // En Electron, usa diálogo nativo (ruta real). En web, cae al selector webkitdirectory.
+    const electronAPI = (typeof window !== 'undefined' ? (window as any).electronAPI : undefined);
+    if (electronAPI?.isElectron && typeof electronAPI.openFolderDialog === 'function') {
+      electronAPI
+        .openFolderDialog()
+        .then((paths: string[]) => {
+          const selected = Array.isArray(paths) && paths.length > 0 ? String(paths[0] || '') : '';
+          if (selected) onChange(selected);
+        })
+        .catch(() => {
+          // ignore
+        });
+      return;
+
+    }
+
     fileInputRef.current?.click();
   };
 
@@ -345,16 +360,14 @@ export const PathField: React.FC<PathFieldProps> = ({
       onFilesSelected(files);
     }
     if (files && files.length > 0) {
-      // Obtener la ruta de la primera archivo (la carpeta)
       const file = files[0];
       // @ts-ignore - webkitRelativePath existe en navegadores modernos
       const fullPath = file.webkitRelativePath || file.name;
-      // Extraer solo el path de la carpeta (sin el nombre del archivo)
       const folderPath = fullPath.split('/')[0] || fullPath;
-      
-      // En Windows, intentar construir una ruta más realista
-      const fakePath = `C:\\Users\\Documentos\\${folderPath}`;
-      onChange(fakePath);
+
+      // En web no hay ruta absoluta por seguridad del navegador.
+      // Guardamos el nombre de la carpeta seleccionada como referencia.
+      onChange(folderPath);
     }
   };
 
@@ -370,7 +383,8 @@ export const PathField: React.FC<PathFieldProps> = ({
             error={error}
             className="input-modern w-full rounded-2xl"
           />
-        </div><input
+        </div>
+        <input
           ref={fileInputRef}
           type="file"
           // @ts-ignore - webkitdirectory es soportado por Chrome/Edge
