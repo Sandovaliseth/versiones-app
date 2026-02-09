@@ -6,6 +6,9 @@ import com.lis.versions.versions_backend.versiones.domain.ArtefactoEntity;
 import com.lis.versions.versions_backend.versiones.domain.VersionEntity;
 import com.lis.versions.versions_backend.versiones.service.VersionService;
 import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -18,6 +21,22 @@ public class VersionesController {
 
     public VersionesController(VersionService service) {
         this.service = service;
+    }
+
+    @GetMapping
+    public Page<VersionEntity> listar(@RequestParam(value = "page", defaultValue = "0") int page,
+                                     @RequestParam(value = "size", defaultValue = "50") int size,
+                                     @RequestParam(value = "sort", required = false) String sort,
+                                     @RequestParam(value = "direction", required = false) String direction) {
+        Sort.Direction dir = "asc".equalsIgnoreCase(direction) ? Sort.Direction.ASC : Sort.Direction.DESC;
+        String sortBy = (sort == null || sort.isBlank()) ? "creadoEn" : sort;
+        var pageable = PageRequest.of(Math.max(page, 0), Math.max(1, size), Sort.by(dir, sortBy));
+        return service.listar(pageable);
+    }
+
+    @GetMapping("/{id}")
+    public VersionEntity obtener(@PathVariable("id") String id) {
+        return service.obtener(id);
     }
 
     @PostMapping

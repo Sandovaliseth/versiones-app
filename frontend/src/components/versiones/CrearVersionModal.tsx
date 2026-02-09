@@ -313,7 +313,29 @@ export default function CrearVersionModal({ isOpen, onClose, onSubmit }: CrearVe
     try {
       const saved = localStorage.getItem('versiones-app:preferencias-formulario');
       if (saved) {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+
+        const isElectronRuntime =
+          typeof window !== 'undefined' &&
+          Boolean((window as any).electronAPI?.isElectron);
+
+        if (isElectronRuntime && parsed && typeof parsed === 'object') {
+          const normalizePrefPath = (value: any) => {
+            if (typeof value !== 'string') return value;
+            const trimmed = value.trim();
+            if (!trimmed) return '';
+            if (!isAbsoluteWindowsPath(trimmed)) return '';
+            if (trimmed.startsWith('C:\\Users\\Documentos\\') || trimmed.startsWith('C:\\Users\\Documents\\')) {
+              return '';
+            }
+            return trimmed;
+          };
+
+          parsed.rutaProyecto = normalizePrefPath(parsed.rutaProyecto);
+          parsed.rutaCompilacion = normalizePrefPath(parsed.rutaCompilacion);
+        }
+
+        return parsed;
       }
     } catch (error) {
       console.error('Error cargando preferencias:', error);
@@ -334,6 +356,14 @@ export default function CrearVersionModal({ isOpen, onClose, onSubmit }: CrearVe
     isSearching: false
   });
   const supportsProjectLookup = typeof window !== 'undefined' && Boolean(window.electronAPI?.findFiles);
+  const showInternalDiagnostics = useMemo(() => {
+    try {
+      const enabled = localStorage.getItem('versiones-app:debug') === '1';
+      return Boolean(import.meta.env.DEV && enabled);
+    } catch {
+      return false;
+    }
+  }, []);
   
   const [isCalculatingChecksums, setIsCalculatingChecksums] = useState(false);
   const [showProgressModal, setShowProgressModal] = useState(false);
@@ -365,6 +395,8 @@ export default function CrearVersionModal({ isOpen, onClose, onSubmit }: CrearVe
   const [lastHistorialZip, setLastHistorialZip] = useState<string | null>(null);
   const [copiedHistorial, setCopiedHistorial] = useState<'folder' | 'zip' | null>(null);
   const userClearedCommandRef = useRef<boolean>(false);
+  const userTouchedBinNameRef = useRef<boolean>(false);
+  const lastRutaProyectoForBinRef = useRef<string>('');
   const hasHistorialInfo = Boolean(lastHistorialPath || lastHistorialZip);
   const [lastPersonalizedCid, setLastPersonalizedCid] = useState<string>(() => {
     const prefs = loadPreferences();
@@ -385,6 +417,12 @@ export default function CrearVersionModal({ isOpen, onClose, onSubmit }: CrearVe
   const hasDetectedAnyChangeRef = useRef<boolean>(false);
   const cachedVersionFileRef = useRef<string | null>(null);
   const cachedProjectRootRef = useRef<string | null>(null);
+  const [versionFileProbe, setVersionFileProbe] = useState<null | {
+    status: 'found' | 'ignored' | 'notfound' | 'error';
+    rootPath?: string;
+    path?: string;
+    reason?: string;
+  }>(null);
 
   useEffect(() => {
     compilationDetectedRef.current = compilationDetected;
@@ -689,8 +727,6 @@ export default function CrearVersionModal({ isOpen, onClose, onSubmit }: CrearVe
       
       await actualizarChecksumsFile(folderPath, md5Base, md5Aumento, baseFolderName, md5Aumento ? aumentoFolderName : undefined);
       console.log('🔤 Checksums actualizados');
-
-      // Si NO hay AUMENTO, el ZIP debe incluir solo el .bin (BASE) y checksum.txt
       if (!md5Aumento) {
         const baseCopiedPath = `${folderPath}\\${baseDisplayName}\\${formData.nombreArchivoBin}`;
         const checksumPath = `${folderPath}\\checksum.txt`;
@@ -818,26 +854,23 @@ export default function CrearVersionModal({ isOpen, onClose, onSubmit }: CrearVe
       const trimmed = (value || '').toString().trim();
       userClearedCommandRef.current = trimmed === '';
     }
+    if (field === 'nombreArchivoBin') {
+      userTouchedBinNameRef.current = true;
+    }
     if (formAlert) {
       setFormAlert(null);
     }
     if (field === 'esDemo') {
-      // En DEMO no se solicitan versiones base/aumento, pero NO se borran los valores previos.
       if (Boolean(value)) clearErrors();
     }
     setFormData(prev => {
       const newData = { ...prev, [field]: value };
-
-      // DEMO solo desactiva el uso de base/aumento; no eliminar datos ingresados.
-      
-      // Recordar el CID personalizado cuando se edita
       if (field === 'cid') {
         if (prev.tipoFirma === 'personalizada' && value && value !== '0') {
           setLastPersonalizedCid(String(value));
         }
       }
 
-      // Al cambiar tipo de firma, forzar '0' si es genérica; restaurar último CID si es personalizada
       if (field === 'tipoFirma') {
         if (value === 'generica') {
           newData.cid = '0';
@@ -887,8 +920,19 @@ export default function CrearVersionModal({ isOpen, onClose, onSubmit }: CrearVe
   };
 
   const handleRutaProyectoChange = (value: string) => {
+    const nextRuta = normalizeWindowsSlashes((value || '').trim());
+    const currentRuta = normalizeWindowsSlashes((formData.rutaProyecto || '').trim());
+    const rutaChanged = Boolean(nextRuta) && nextRuta !== currentRuta;
+
+    if (rutaChanged) {
+      userTouchedBinNameRef.current = false;
+      lastRutaProyectoForBinRef.current = '';
+    }
+
     handleInputChange('rutaProyecto', value);
-    handleInputChange('rutaCompilacion', value);
+    if (!(formData.rutaCompilacion || '').trim()) {
+      handleInputChange('rutaCompilacion', value);
+    }
   };
 
   const toggleIncludeAumento = () => {
@@ -897,40 +941,88 @@ export default function CrearVersionModal({ isOpen, onClose, onSubmit }: CrearVe
     handleInputChange('incluirVersionAumento', nextValue as CrearVersionData['incluirVersionAumento']);
   };
 
-  // Función optimizada para buscar archivo de versión con cache y búsqueda inteligente
+  const fileContentHasExpectedVersionMarkers = (content: string): boolean => {
+    if (!content) return false;
+    return (
+      /#define\s+APP_MAIN_VER\b/.test(content) ||
+      /#define\s+APP_SUB_VER\b/.test(content) ||
+      /#define\s+VERSION\b/.test(content) ||
+      /#define\s+VERSION_(MAJOR|MINOR|PATCH)\b/.test(content)
+    );
+  };
+
+  const isPlausibleVersionHeaderFile = async (candidatePath: string | null | undefined): Promise<boolean> => {
+    if (!candidatePath || !window.electronAPI) return false;
+    const normalized = candidatePath.replace(/\//g, '\\');
+    const read = await window.electronAPI.readTextFile(normalized);
+    if (!read.ok || !read.content) return false;
+    return fileContentHasExpectedVersionMarkers(read.content);
+  };
+
   const findVersionFileFast = async (
     projectRoot?: string,
     manualEntry?: string,
     headerHintPath?: string | null
   ): Promise<string | null> => {
-    // Si el proyecto es el mismo y ya lo buscamos, usar cache
-    if (
-      projectRoot &&
+    if (projectRoot &&
       projectRoot === cachedProjectRootRef.current &&
       cachedVersionFileRef.current
     ) {
       console.log('📦 Usando archivo de versión en cache:', cachedVersionFileRef.current);
+      setVersionFileProbe({
+        status: 'found',
+        rootPath: projectRoot,
+        path: cachedVersionFileRef.current,
+        reason: 'Cache'
+      });
       return cachedVersionFileRef.current;
     }
 
-    // Si se proporciona una ruta manual válida, usar esa
     const manualVersionPath = resolveProjectFilePath(projectRoot, manualEntry);
     if (manualVersionPath && await window.electronAPI.fileExists(manualVersionPath)) {
-      cachedVersionFileRef.current = manualVersionPath;
-      cachedProjectRootRef.current = projectRoot || null;
-      console.log('✅ Archivo de versión encontrado (manual):', manualVersionPath);
-      return manualVersionPath;
+      if (await isPlausibleVersionHeaderFile(manualVersionPath)) {
+        cachedVersionFileRef.current = manualVersionPath;
+        cachedProjectRootRef.current = projectRoot || null;
+        console.log('✅ Archivo de versión encontrado (manual):', manualVersionPath);
+        setVersionFileProbe({
+          status: 'found',
+          rootPath: projectRoot,
+          path: manualVersionPath,
+          reason: 'Ruta indicada manualmente'
+        });
+        return manualVersionPath;
+      }
+      console.warn('⚠️ El archivo indicado en "Archivo versión" no contiene macros/patrones de versión esperados. Se ignora:', manualVersionPath);
+      setVersionFileProbe({
+        status: 'ignored',
+        rootPath: projectRoot,
+        path: manualVersionPath,
+        reason: 'El archivo indicado existe, pero no contiene #define APP_MAIN_VER/APP_SUB_VER o #define VERSION'
+      });
     }
 
-    // Si hay sugerencia del sistema, usarla
     if (headerHintPath && await window.electronAPI.fileExists(headerHintPath)) {
-      cachedVersionFileRef.current = headerHintPath;
-      cachedProjectRootRef.current = projectRoot || null;
-      console.log('✅ Archivo de versión encontrado (sugerencia):', headerHintPath);
-      return headerHintPath;
+      if (await isPlausibleVersionHeaderFile(headerHintPath)) {
+        cachedVersionFileRef.current = headerHintPath;
+        cachedProjectRootRef.current = projectRoot || null;
+        console.log('✅ Archivo de versión encontrado (sugerencia):', headerHintPath);
+        setVersionFileProbe({
+          status: 'found',
+          rootPath: projectRoot,
+          path: headerHintPath,
+          reason: 'Sugerido por el sistema'
+        });
+        return headerHintPath;
+      }
+      console.warn('⚠️ Sugerencia de archivo de versión no válida (no contiene macros/patrones esperados). Se ignora:', headerHintPath);
+      setVersionFileProbe({
+        status: 'ignored',
+        rootPath: projectRoot,
+        path: headerHintPath,
+        reason: 'Sugerencia existe, pero no contiene macros/patrones de versión'
+      });
     }
 
-    // Usar búsqueda inteligente del backend si está disponible
     if (projectRoot && window.electronAPI.findVersionFile) {
       try {
         const versionSearchOptions = {
@@ -941,17 +1033,52 @@ export default function CrearVersionModal({ isOpen, onClose, onSubmit }: CrearVe
         
         const found = await window.electronAPI.findVersionFile(projectRoot, versionSearchOptions);
         if (found?.ok && found.path) {
-          cachedVersionFileRef.current = found.path;
-          cachedProjectRootRef.current = projectRoot;
-          console.log('🔎 Archivo de versión detectado:', found.path, found.reason ? `(${found.reason})` : '');
-          return found.path;
+          const normalized = found.path.replace(/\//g, '\\');
+          const read = await window.electronAPI.readTextFile(normalized);
+          if (read.ok && read.content && fileContentHasExpectedVersionMarkers(read.content)) {
+            cachedVersionFileRef.current = found.path;
+            cachedProjectRootRef.current = projectRoot;
+            console.log('🔎 Archivo de versión detectado:', found.path, found.reason ? `(${found.reason})` : '');
+            setVersionFileProbe({
+              status: 'found',
+              rootPath: projectRoot,
+              path: found.path,
+              reason: found.reason || 'Detectado por heurística'
+            });
+            return found.path;
+          }
+          console.warn('⚠️ findVersionFile devolvió un archivo que no parece contener macros/patrones de versión. Se ignora:', found.path);
+          setVersionFileProbe({
+            status: 'ignored',
+            rootPath: projectRoot,
+            path: found.path,
+            reason: `La heurística sugirió un archivo, pero no contiene macros esperadas${found.reason ? ` (${found.reason})` : ''}`
+          });
+        } else if (found && !found.ok) {
+          setVersionFileProbe({
+            status: 'notfound',
+            rootPath: projectRoot,
+            reason: found.reason || found.error || 'No se encontró un archivo de versión'
+          });
         }
       } catch (err) {
         console.warn('Error en búsqueda de versión file:', err);
+        setVersionFileProbe({
+          status: 'error',
+          rootPath: projectRoot,
+          reason: err instanceof Error ? err.message : String(err)
+        });
       }
     }
 
     console.warn('⚠️ No se encontró archivo de versión');
+    setVersionFileProbe({
+      status: 'notfound',
+      rootPath: projectRoot,
+      reason: projectRoot
+        ? 'No se encontró ningún .h con macros/patrones de versión dentro de la Ruta de Proyecto'
+        : 'Define primero la Ruta de Proyecto para poder buscar el archivo'
+    });
     return null;
   };
 
@@ -1405,6 +1532,7 @@ ${formData.linksOneDrive || 'N/A'}
         console.warn('⚠️ No se pudo determinar la ruta del Roadmap. Configura "Ruta Local" para habilitar este paso.');
         return;
       }
+      
       const roadmapPath = `${basePath}\\ROADMAP.md`;
       
       const resultado = await window.electronAPI.readTextFile(roadmapPath);
@@ -1445,7 +1573,6 @@ ${formData.linksOneDrive || 'N/A'}
     if (!formData.rutaCompilacion || !formData.nombreArchivoBin) return;
     const binFilePath = `${formData.rutaCompilacion}\\${formData.nombreArchivoBin}`;
 
-    // Para modo compare, se usa checksum base; para modo simple NO se comparan checksums.
     if (mode === 'compare') {
       const checksumBaseToUse = baseChecksumOverride || formData.checksumBase;
       baseChecksumRef.current = checksumBaseToUse || null;
@@ -1460,12 +1587,11 @@ ${formData.linksOneDrive || 'N/A'}
     setCompilationDetected(false);
     setChecksumWarning('');
     checksumErrorShownRef.current = false;
-    hasDetectedAnyChangeRef.current = false; // Resetear bandera de cambios
-    lastMonitoredMd5Ref.current = null; // Se inicializa con el MD5 actual más abajo
-    lastMonitoredMtimeRef.current = null; // Limpiar mtime anterior
+    hasDetectedAnyChangeRef.current = false;
+    lastMonitoredMd5Ref.current = null;
+    lastMonitoredMtimeRef.current = null;
     lastMonitoredSizeRef.current = null;
 
-    // Refrescar el checksum base desde el formulario SOLO si no hay override y solo en modo compare
     if (mode === 'compare' && !baseChecksumOverride) {
       baseChecksumRef.current = (formData.checksumBase || '').trim() || null;
     }
@@ -1504,7 +1630,6 @@ ${formData.linksOneDrive || 'N/A'}
         const mtime = stat?.ok ? (stat.mtimeMs ?? null) : null;
         const size = stat?.ok ? (stat.size ?? null) : null;
 
-        // Modo simple: solo detectar cambio del archivo (.bin) y seguir.
         if (mode === 'simple') {
           if (!stat?.ok) {
             return;
@@ -1547,7 +1672,6 @@ ${formData.linksOneDrive || 'N/A'}
           return;
         }
 
-        // Modo compare: comportamiento anterior (validar BASE vs AUMENTO)
         const md5Current = await window.electronAPI.computeMd5(binFilePath);
         if (!md5Current) return;
         const baseChecksumCurrent = baseChecksumRef.current;
@@ -1567,9 +1691,6 @@ ${formData.linksOneDrive || 'N/A'}
           archivo: binFilePath
         });
 
-        // Caso especial: no hay BASE conocida.
-        // - Si el archivo NO existía al inicio, la primera aparición del .bin se considera compilación válida.
-        // - Si el archivo ya existía, se requiere un cambio de MD5.
         if (!baseChecksumCurrent) {
           const isFirstMd5 = !lastMonitoredMd5Ref.current;
           if (fileMissingAtStartRef.current && isFirstMd5) {
@@ -1604,7 +1725,6 @@ ${formData.linksOneDrive || 'N/A'}
           return;
         }
 
-        // Caso: mtime cambió pero MD5 no, y coincide con BASE -> compilación sin cambios
         if (mtimeChanged && baseChecksumCurrent && md5Current === baseChecksumCurrent && !md5Changed) {
           if (!checksumErrorShownRef.current) {
             console.log('❌ CHECKSUMS IDÉNTICOS - mtime cambió pero MD5 igual al BASE');
@@ -1620,13 +1740,11 @@ ${formData.linksOneDrive || 'N/A'}
           console.log(`   MD5 anterior: ${lastMonitoredMd5Ref.current?.substring(0, 12)}`);
           console.log(`   MD5 actual: ${md5Current.substring(0, 12)}`);
 
-          // Limpiar advertencias previas
           if (checksumErrorShownRef.current || checksumWarning) {
             setChecksumWarning('');
           }
           checksumErrorShownRef.current = false;
 
-          // Evaluar inmediatamente el estado vs BASE al detectar cambio
           if (baseChecksumCurrent) {
             if (md5Current === baseChecksumCurrent) {
               console.log('❌ CHECKSUMS IDÉNTICOS - tras cambio de MD5');
@@ -1645,11 +1763,9 @@ ${formData.linksOneDrive || 'N/A'}
               }
             }
           } else {
-            // Sin base conocida, no habilitar
             setCompilationDetected(false);
           }
         } else if (hasDetectedAnyChangeRef.current && baseChecksumCurrent) {
-          // MD5 estable después de un cambio previo: reevaluar (por si el primer cambio coincidía con BASE)
           if (md5Current === baseChecksumCurrent) {
             if (!checksumErrorShownRef.current) {
               console.log('❌ CHECKSUMS IDÉNTICOS - MD5 compilado igual al BASE');
@@ -1711,10 +1827,13 @@ ${formData.linksOneDrive || 'N/A'}
     detectTargetsTimeoutRef.current = setTimeout(async () => {
       if (cancelled) return;
       try {
-        // Paralelizar búsquedas de archivos de compilación y binarios para optimizar IO
+        const binFinder = typeof (electronAPI as any).findBinCandidates === 'function'
+          ? (electronAPI as any).findBinCandidates(rutaProyecto, { maxResults: 250, maxDepth: 7, maxEntries: 20000 })
+          : electronAPI.findFiles(rutaProyecto, ['.bin']);
+
         const [compileResult, binResult] = await Promise.all([
           electronAPI.findFiles(rutaProyecto, ['compile.py', 'Compile.py', 'compile.sh', 'Makefile', 'makefile']),
-          electronAPI.findFiles(rutaProyecto, ['.bin'])
+          binFinder
         ]);
 
         if (cancelled) return;
@@ -1748,21 +1867,25 @@ ${formData.linksOneDrive || 'N/A'}
         }
 
         if (binResult?.ok && Array.isArray(binResult.matches) && binResult.matches.length > 0) {
+          // Si se cambió de proyecto, no sesgar por el nombre anterior del .bin (evita que “se pegue”).
+          const normalizedRuta = normalizeWindowsSlashes(rutaProyecto);
+          const rutaChanged = lastRutaProyectoForBinRef.current !== normalizedRuta;
+          lastRutaProyectoForBinRef.current = normalizedRuta;
+
           const tokenContext = buildBinTokenContext(
             formData.cliente,
             formData.terminal,
             formData.nombreVersionCliente,
             formData.versionBase,
             formData.versionAumento,
-            formData.build,
-            formData.nombreArchivoBin
+            formData.build
           );
 
           const bestBin = selectBestBinCandidate(binResult.matches, {
             ...tokenContext,
             preferredDir: detectedScriptDir || formData.rutaCompilacion,
             projectRoot: rutaProyecto,
-            currentBinName: formData.nombreArchivoBin
+            currentBinName: rutaChanged ? '' : formData.nombreArchivoBin
           });
 
           if (bestBin) {
@@ -1782,7 +1905,6 @@ ${formData.linksOneDrive || 'N/A'}
 
         const allowDetectedCommand = !userClearedCommandRef.current;
 
-        // Verificar si el comando actual hace referencia a un archivo que ya no existe
         if (allowDetectedCommand && formData.comandoCompilacion && !detectedCommand) {
           const currentCommandMatch = formData.comandoCompilacion.match(/(?:py|python|bash|sh)\s+([^\s]+)/i);
           if (currentCommandMatch) {
@@ -1805,12 +1927,14 @@ ${formData.linksOneDrive || 'N/A'}
             const next = { ...prev };
             let changed = false;
 
+            const allowAutofillBinName = !userTouchedBinNameRef.current || !Boolean((prev.nombreArchivoBin || '').trim());
+
             if (allowDetectedCommand && detectedCommand && next.comandoCompilacion !== detectedCommand) {
               next.comandoCompilacion = detectedCommand;
               changed = true;
             }
 
-            if (detectedBinName && next.nombreArchivoBin !== detectedBinName) {
+            if (allowAutofillBinName && detectedBinName && next.nombreArchivoBin !== detectedBinName) {
               next.nombreArchivoBin = detectedBinName;
               changed = true;
             }
@@ -1927,7 +2051,6 @@ ${formData.linksOneDrive || 'N/A'}
         setProgressStep('');
         setCompilationDetected(false);
 
-        // Si hay configuración de compilación, forzar macros a DEMO antes de que el usuario compile.
         try {
           const projectRoot = normalizeWindowsSlashes(formData.rutaProyecto);
           const manualEntry = formData.archivoVersion?.trim();
@@ -1973,9 +2096,6 @@ ${formData.linksOneDrive || 'N/A'}
         }
 
         setWaitingForBaseCompile(true);
-
-        // Esperar a que el usuario compile (no ejecutar runCompilation en DEMO).
-        // Requisito: detectar SOLO cambio del .bin (mtime/size o aparición).
         startFileMonitoring(undefined, 'simple');
 
         const startedAt = Date.now();
@@ -2065,14 +2185,12 @@ ${formData.linksOneDrive || 'N/A'}
               `No se encontró el archivo de versión para actualizar BASE.\n\n` +
               `Ruta del proyecto: ${projectRoot || '—'}\n` +
               `Archivo indicado: ${manualEntry || '—'}\n` +
-              `Sugerencia detectada: ${headerHintPath || '—'}`
+              `Sugerencia detectada: ${headerHintPath || '—'}\n` +
+              `Motivo: ${versionFileProbe?.reason || '—'}`
           });
           return;
         }
 
-        // Forzar macros principales antes de compilar automáticamente.
-        // - APP_MAIN_VER: nombre de versión cliente (ej: ENLACEAV)
-        // - APP_SUB_VER: fecha YYYYMMDD
         const appMain = (formData.nombreVersionCliente || '').trim() || 'ENLACEAV';
         const okMacros = await updateAppHeaderMacros(versionFilePath, {
           appMainVer: appMain,
@@ -2128,14 +2246,64 @@ ${formData.linksOneDrive || 'N/A'}
       }
 
       setProgressStep('🔐 Calculando checksum BASE...');
-      const md5Base = await window.electronAPI.computeMd5(binFilePath);
+      let effectiveBinPath = binFilePath;
+      try {
+        const exists = await window.electronAPI.fileExists(effectiveBinPath);
+        if (!exists && formData.rutaProyecto) {
+          const projectRoot = normalizeWindowsSlashes(formData.rutaProyecto);
+          const binSearch = (window.electronAPI as any).findBinCandidates
+            ? await (window.electronAPI as any).findBinCandidates(projectRoot, { maxResults: 250, maxDepth: 7, maxEntries: 20000 })
+            : await window.electronAPI.findFiles(projectRoot, ['.bin']);
+
+          if (binSearch?.ok && Array.isArray(binSearch.matches) && binSearch.matches.length > 0) {
+            const tokenContext = buildBinTokenContext(
+              formData.cliente,
+              formData.terminal,
+              formData.nombreVersionCliente,
+              formData.versionBase,
+              formData.build
+            );
+
+            const bestBin = selectBestBinCandidate(binSearch.matches, {
+              ...tokenContext,
+              preferredDir: compilationDir,
+              projectRoot,
+              currentBinName: ''
+            });
+
+            if (bestBin?.path) {
+              effectiveBinPath = bestBin.path;
+              const parts = bestBin.path.split(/[\\/]/);
+              const detectedName = parts.pop() || bestBin.path;
+              const detectedDir = parts.join('\\');
+              setFormData(prev => ({
+                ...prev,
+                rutaCompilacion: detectedDir || prev.rutaCompilacion,
+                nombreArchivoBin: detectedName || prev.nombreArchivoBin
+              }));
+            }
+          }
+        }
+      } catch {
+        // ignore: se manejará con md5Base vacío
+      }
+
+      const md5Base = await window.electronAPI.computeMd5(effectiveBinPath);
       if (!md5Base) {
         setShowProgressModal(false);
         setIsCalculatingChecksums(false);
+
+        const exists = await window.electronAPI.fileExists(effectiveBinPath);
+        const stat = await window.electronAPI.getFileStat(effectiveBinPath);
+
         setErrorModal({
           show: true,
           title: 'Checksum BASE inválido',
-          message: `No se pudo leer el binario compilado en:\n\n${binFilePath}`
+          message:
+            `No se pudo leer el binario compilado en:\n\n${effectiveBinPath}` +
+            `\n\nExiste: ${exists ? 'Sí' : 'No'}` +
+            (stat && stat.ok ? `\nTamaño: ${stat.size ?? '—'} bytes` : (stat?.error ? `\nDetalle: ${stat.error}` : '')) +
+            `\n\nVerifica que la compilación genere el .bin en esa carpeta, o ajusta "Ruta de compilación" / "Nombre del Archivo .bin".`
         });
         return;
       }
@@ -2225,10 +2393,6 @@ ${formData.linksOneDrive || 'N/A'}
         }
 
         const binFilePath = `${formData.rutaCompilacion}\\${formData.nombreArchivoBin}`;
-
-        // Compilación automática SOLO BASE
-        // Requisito: si el usuario NO incluye AUMENTO y tiene configuración de compilación automática,
-        // se actualiza el archivo de versión y se compila, entregando un ZIP con solo .bin + checksum.
         const wantsOnlyBase = Boolean(formData.esDemo) || !(formData.incluirVersionAumento ?? false);
         const canRunAutoBase = Boolean(
           wantsOnlyBase &&
@@ -2278,7 +2442,6 @@ ${formData.linksOneDrive || 'N/A'}
 
           console.log('✅ MD5 BASE calculado:', md5Base);
         } else {
-          // Modo web: usar checksum manual ingresado
           md5Base = formData.checksumBase || null;
           if (!md5Base) {
             setShowProgressModal(false);
@@ -2295,8 +2458,6 @@ ${formData.linksOneDrive || 'N/A'}
           setProgressStep('');
           setCompilationDetected(false);
           setWaitingForBaseCompile(true);
-
-          // Requisito: en modo manual SOLO BASE/DEMO, detectar SOLO cambio del .bin (mtime/size o aparición).
           startFileMonitoring(undefined, 'simple');
 
           const startedAt = Date.now();
@@ -2401,7 +2562,6 @@ ${formData.linksOneDrive || 'N/A'}
        * 10. Iniciar monitoreo de respuesta
        */
 
-      // Validar que campos mínimos estén presentes (archivo de versión puede auto-detectarse)
       if (!formData.rutaProyecto || !formData.comandoCompilacion || !formData.versionAumento) {
         setShowProgressModal(false);
         setIsCalculatingChecksums(false);
@@ -2432,16 +2592,14 @@ ${formData.linksOneDrive || 'N/A'}
       const manualEntry = formData.archivoVersion?.trim();
       const headerHintPath = artifactHints.headerPath ? normalizeWindowsSlashes(artifactHints.headerPath) : null;
 
-      // Usar búsqueda optimizada con cache
       versionFilePath = await findVersionFileFast(projectRoot, manualEntry, headerHintPath) || '';
-
       if (!versionFilePath || !(await window.electronAPI.fileExists(versionFilePath))) {
         setShowProgressModal(false);
         setIsCalculatingChecksums(false);
         setErrorModal({ 
           show: true, 
           title: 'Archivo no encontrado', 
-          message: `No se encontró el archivo de versión.\n\nRuta del proyecto: ${versionSearchBase || '—'}\nArchivo indicado: ${manualEntry || '—'}\nSugerencia detectada: ${headerHintPath || '—'}\n\nVerifica que el archivo existe en la ruta indicada.` 
+          message: `No se encontró el archivo de versión.\n\nRuta del proyecto: ${versionSearchBase || '—'}\nArchivo indicado: ${manualEntry || '—'}\nSugerencia detectada: ${headerHintPath || '—'}\nMotivo: ${versionFileProbe?.reason || '—'}\n\nVerifica que la Ruta del proyecto sea la raíz real del repo (donde están las carpetas app/src/etc.) o usa una ruta relativa completa para el header (ej: app\\Basic\\src\\appbasic\\appdef.h).` 
         });
         return;
       }
@@ -2464,7 +2622,6 @@ ${formData.linksOneDrive || 'N/A'}
       setProgressStep('⚙️ Procesando versión BASE...');
       console.log('🔨 Compilando BASE con comando:', formData.comandoCompilacion);
       
-      // Verificar si el binario BASE ya existe y tiene checksum válido
       let shouldRecompileBase = true;
       const existingBinChecksum = await window.electronAPI.computeMd5(binFilePath);
       
@@ -2623,14 +2780,10 @@ ${formData.linksOneDrive || 'N/A'}
 
       console.log('✅ MD5 AUMENTO:', md5Aumento);
       setFormData(prev => ({ ...prev, checksumAumento: md5Aumento }));
-
-      // Paralelizar: historial ZIP + restauración versión + creación carpetas
       setProgressStep('📦 Procesando archivos y carpetas (auto)...');
       
-      // Ejecutar en paralelo operaciones independientes
       console.log('🔍 Iniciando procesamiento paralelo...');
       const [historialInfo, carpetaCreada] = await Promise.all([
-        // Registrar en historial y generar ZIP
         (async () => {
           console.log('🔍 Llamando a registrarAumentoEnHistorial con:', checksumBaseAuto, md5Aumento);
           const info = await registrarAumentoEnHistorial(checksumBaseAuto, md5Aumento);
@@ -2639,7 +2792,7 @@ ${formData.linksOneDrive || 'N/A'}
           console.log('🔍 Valor final de historialInfo (zipPath):', result);
           return result;
         })(),
-        // Restaurar versión BASE
+
         (async () => {
           try {
             if (originalVersionContent) {
@@ -2659,7 +2812,6 @@ ${formData.linksOneDrive || 'N/A'}
             console.warn('Advertencia al restaurar la versión base:', e);
           }
 
-          // Crear estructura de carpetas
           return await crearEstructuraCarpetas(formData.checksumBase, md5Aumento);
         })()
       ]).catch(err => {
@@ -2675,14 +2827,12 @@ ${formData.linksOneDrive || 'N/A'}
       console.log('🔍 historialZipPath asignado:', historialZipPath);
       console.log('   (historialInfo era:', historialInfo, ', historialZipRef.current era:', historialZipRef.current, ')');
 
-      // Verificar que el ZIP existe antes de usarlo
       if (historialZipPath && window.electronAPI?.fileExists) {
         const zipExists = await window.electronAPI.fileExists(historialZipPath);
         if (zipExists) {
           console.log('✅ ZIP verificado y existe:', historialZipPath);
         } else {
           console.warn('⚠️ ZIP no existe en:', historialZipPath, '- retentando...');
-          // Esperar un poco e intentar de nuevo por si aún se está escribiendo
           await new Promise(resolve => setTimeout(resolve, 500));
           const zipExistsRetry = await window.electronAPI.fileExists(historialZipPath);
           if (!zipExistsRetry) {
@@ -2692,7 +2842,6 @@ ${formData.linksOneDrive || 'N/A'}
         }
       }
 
-      // Paralelizar tareas no-dependientes: captura, Release Notes y Roadmap
       await Promise.all([
         (async () => {
           if (carpetaCreada) await capturarPantalla(carpetaCreada);
@@ -2793,7 +2942,6 @@ ${formData.linksOneDrive || 'N/A'}
       return;
     }
 
-    // Validar que la versión AUMENTO sea diferente de BASE
     if (formData.versionAumento === formData.versionBase) {
       setShowProgressModal(false);
       setIsCalculatingChecksums(false);
@@ -2816,9 +2964,7 @@ ${formData.linksOneDrive || 'N/A'}
       versionFilePath = await findVersionFileFast(projectRoot, manualEntry, headerHintPath) || '';
     }
     
-    // En flujo manual no tocar el archivo de versión ni compilar automáticamente
     if (!isManualFinalize) {
-      // PRIMERO: Actualizar versión AUMENTO en el archivo
       if (versionFilePath && formData.versionAumento) {
         setProgressStep('📝 Actualizando versión AUMENTO en código...');
         const updateResult = await updateVersionInFile(versionFilePath, formData.versionAumento);
@@ -2829,7 +2975,6 @@ ${formData.linksOneDrive || 'N/A'}
         }
       }
       
-      // LUEGO: Si no existe el .bin, compilar automáticamente
       if (window.electronAPI?.runCompilation && formData.comandoCompilacion) {
         const binExists = await window.electronAPI.fileExists(binFilePath);
         if (!binExists) {
@@ -2900,8 +3045,6 @@ ${formData.linksOneDrive || 'N/A'}
     setFormData(prev => ({ ...prev, checksumAumento: md5Aumento }));
     setProgressStep('📦 Actualizando historial y ZIP (manual)...');
     let historialInfo = await registrarAumentoEnHistorial(formData.checksumBase, md5Aumento);
-
-    // Verificar que el ZIP exista antes de crear el correo (similar al flujo automático)
     if (historialInfo.zipPath && window.electronAPI?.fileExists) {
       const zipExists = await window.electronAPI.fileExists(historialInfo.zipPath);
       if (!zipExists) {
@@ -3127,7 +3270,7 @@ ${formData.linksOneDrive || 'N/A'}
                         <FieldGroup label="VERSIÓN – DEMO">
                           <div
                             className={cn(
-                              'input-modern w-full rounded-2xl py-3 px-4 text-base min-h-[48px] flex items-center justify-between',
+                              'input-modern w-full rounded-2xl h-12 px-4 text-base flex items-center justify-between',
                               formData.esDemo ? 'border-amber-400 dark:border-amber-500' : ''
                             )}
                           >
@@ -3136,7 +3279,7 @@ ${formData.linksOneDrive || 'N/A'}
                               type="button"
                               onClick={() => handleInputChange('esDemo', !formData.esDemo)}
                               className={cn(
-                                'px-3 py-1.5 rounded-xl text-sm font-semibold transition-all flex items-center gap-2',
+                                'h-8 px-3 rounded-xl text-sm font-semibold transition-all flex items-center gap-2',
                                 formData.esDemo ? 'bg-amber-500 text-white shadow-md' : 'bg-gray-300 dark:bg-gray-700 text-gray-700 dark:text-gray-200'
                               )}
                             >
@@ -3161,7 +3304,7 @@ ${formData.linksOneDrive || 'N/A'}
                         <FieldGroup label="¿Incluir versión AUMENTO?">
                           <div
                             className={cn(
-                              'input-modern w-full rounded-2xl py-3 px-4 text-base min-h-[48px] flex items-center justify-between',
+                              'input-modern w-full rounded-2xl h-12 px-4 text-base flex items-center justify-between',
                               formData.esDemo ? 'opacity-80' : ''
                             )}
                           >
@@ -3171,7 +3314,7 @@ ${formData.linksOneDrive || 'N/A'}
                               onClick={toggleIncludeAumento}
                               disabled={formData.esDemo}
                               className={cn(
-                                'px-3 py-1.5 rounded-xl text-sm font-semibold transition-all flex items-center gap-2',
+                                'h-8 px-3 rounded-xl text-sm font-semibold transition-all flex items-center gap-2',
                                 formData.esDemo
                                   ? 'opacity-60 cursor-not-allowed bg-gray-300 dark:bg-gray-700 text-gray-700 dark:text-gray-200'
                                   : (effectiveIncludeAumento ? 'bg-green-500 text-white shadow-md' : 'bg-gray-300 dark:bg-gray-700 text-gray-700 dark:text-gray-200')
@@ -3220,11 +3363,11 @@ ${formData.linksOneDrive || 'N/A'}
                             <AnimatePresence>
                               {showTipoFirmaOptions && (
                                 <motion.ul
-                                  initial={{ opacity: 0, y: -6 }}
+                                  initial={{ opacity: 0, y: 6 }}
                                   animate={{ opacity: 1, y: 0 }}
-                                  exit={{ opacity: 0, y: -6 }}
+                                  exit={{ opacity: 0, y: 6 }}
                                   role="listbox"
-                                  className="absolute z-20 bottom-full mb-2 w-full overflow-hidden rounded-xl border-2 border-pink-200 dark:border-pink-700
+                                  className="absolute z-20 top-full mt-2 w-full max-h-60 overflow-auto rounded-xl border-2 border-pink-200 dark:border-pink-700
                                              bg-gradient-to-b from-white via-pink-50 to-white dark:from-gray-900 dark:via-gray-800 dark:to-gray-900
                                              shadow-2xl shadow-pink-500/20"
                                 >
@@ -3405,6 +3548,34 @@ ${formData.linksOneDrive || 'N/A'}
                                       placeholder="src/version.h"
                                       helper="Archivo donde actualizas la versión. Puede ser cualquier .h: buscamos dinámicamente #define VER/VERSION o coincidencias con tu cliente/versión."
                                     />
+                                    {showInternalDiagnostics && versionFileProbe && (
+                                      <div className="mt-2 text-xs">
+                                        <div
+                                          className={
+                                            versionFileProbe.status === 'found'
+                                              ? 'text-emerald-700 dark:text-emerald-300'
+                                              : versionFileProbe.status === 'ignored'
+                                                ? 'text-amber-700 dark:text-amber-300'
+                                                : versionFileProbe.status === 'error'
+                                                  ? 'text-red-700 dark:text-red-300'
+                                                  : 'text-gray-600 dark:text-gray-400'
+                                          }
+                                        >
+                                          {versionFileProbe.status === 'found' && (
+                                            <>Detectado: <span className="font-mono break-all">{versionFileProbe.path}</span>{versionFileProbe.reason ? ` · ${versionFileProbe.reason}` : ''}</>
+                                          )}
+                                          {versionFileProbe.status === 'ignored' && (
+                                            <>Se ignoró: <span className="font-mono break-all">{versionFileProbe.path}</span>{versionFileProbe.reason ? ` · ${versionFileProbe.reason}` : ''}</>
+                                          )}
+                                          {versionFileProbe.status === 'notfound' && (
+                                            <>No encontrado{versionFileProbe.rootPath ? ` en ${versionFileProbe.rootPath}` : ''}{versionFileProbe.reason ? ` · ${versionFileProbe.reason}` : ''}</>
+                                          )}
+                                          {versionFileProbe.status === 'error' && (
+                                            <>Error buscando{versionFileProbe.rootPath ? ` en ${versionFileProbe.rootPath}` : ''}{versionFileProbe.reason ? ` · ${versionFileProbe.reason}` : ''}</>
+                                          )}
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
 
                                   
@@ -3838,7 +4009,7 @@ ${formData.linksOneDrive || 'N/A'}
           {/* Modal de error personalizado */}
           {errorModal.show && (
             <div className="fixed inset-0 bg-gray-900/90 flex items-center justify-center z-[10020]">
-              <div className="w-full max-w-lg mx-4 rounded-2xl bg-white dark:bg-gray-900 border border-red-200/70 dark:border-red-500/60 shadow-2xl p-6">
+              <div className="w-full max-w-lg mx-4 rounded-2xl bg-white dark:bg-gray-900 border border-red-200/70 dark:border-red-500/60 shadow-2xl p-6 overflow-hidden">
                 <div className="flex flex-col gap-5 text-left w-full">
                   <div className="flex items-center gap-3">
                     <div className="w-14 h-14 rounded-full bg-red-100 dark:bg-red-900/40 flex items-center justify-center text-3xl">⚠️</div>
@@ -3847,19 +4018,30 @@ ${formData.linksOneDrive || 'N/A'}
                     </h3>
                   </div>
 
-                  {parsedErrorMessage.paragraphs.length > 0 ? (
-                    <div className="space-y-3 text-sm text-gray-700 dark:text-gray-200">
-                      {parsedErrorMessage.paragraphs.map((paragraph, idx) => (
-                        <p key={idx} className="leading-relaxed">
-                          {paragraph}
-                        </p>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-sm text-gray-700 dark:text-gray-200 whitespace-pre-line break-words">
-                      {errorModal.message}
-                    </p>
-                  )}
+                  <div className="max-h-[45vh] overflow-y-auto pr-1">
+                    {parsedErrorMessage.paragraphs.length > 0 ? (
+                      <div className="space-y-3 text-sm text-gray-700 dark:text-gray-200">
+                        {parsedErrorMessage.paragraphs.map((paragraph, idx) => {
+                          const isPathLike = paragraph.includes(':\\') || paragraph.includes('\\');
+                          return isPathLike ? (
+                            <div key={idx} className="bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 rounded-lg p-3">
+                              <p className="font-mono text-xs text-gray-800 dark:text-gray-100 break-all select-text">
+                                {paragraph}
+                              </p>
+                            </div>
+                          ) : (
+                            <p key={idx} className="leading-relaxed break-words">
+                              {paragraph}
+                            </p>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-gray-700 dark:text-gray-200 whitespace-pre-line break-words">
+                        {errorModal.message}
+                      </p>
+                    )}
+                  </div>
 
 
 

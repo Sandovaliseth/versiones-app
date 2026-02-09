@@ -23,6 +23,4 @@ public class Dtos {
         public String md5;
         public String uploadedUrl;
     }
-
-    public record ApiError(String code, String message) {}
 }

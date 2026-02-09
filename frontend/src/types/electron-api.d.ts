@@ -18,6 +18,8 @@ declare global {
       writeTextFile(path: string, content: string): Promise<any>;
       createDirectory(path: string): Promise<any>;
       copyFile(src: string, dest: string): Promise<any>;
+      openFileDialog?: () => Promise<string[]>;
+      openFolderDialog?: () => Promise<string[]>;
       captureScreenshot(options: { selector?: string; fileName?: string; outputPath?: string }): Promise<any>;
       createOutlookDraft(opts: ElectronCreateDraftOptions): Promise<any>;
       checkOutlookReplies(opts: { subjectContains?: string; sinceMinutes?: number; subjectKeyword?: string }): Promise<any>;
@@ -39,6 +41,11 @@ declare global {
       findFiles(
         rootPath: string,
         patterns: string[]
+      ): Promise<{ ok: boolean; matches: string[]; error?: string }>;
+
+      findBinCandidates(
+        rootPath: string,
+        options?: { maxResults?: number; maxDepth?: number; maxEntries?: number }
       ): Promise<{ ok: boolean; matches: string[]; error?: string }>;
       zipArtifacts(options: {
         files: string[];

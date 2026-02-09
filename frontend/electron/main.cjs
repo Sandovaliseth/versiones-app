@@ -1,7 +1,7 @@
 // 🖥️ Electron Main Process - Gestor de Versiones
 // Proceso principal que controla el ciclo de vida de la aplicación
 
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsPromises = fs.promises;
@@ -193,6 +193,22 @@ function createWindow() {
 
 // Crear ventana cuando Electron esté listo
 app.whenReady().then(() => {
+  // CSP para reducir warnings de seguridad en DevTools.
+  // Nota: en desarrollo permite conexiones a Vite (5173) y API (8080).
+  try {
+    const csp = isDev
+      ? "default-src 'self' http://localhost:5173; script-src 'self' 'unsafe-inline' http://localhost:5173; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://localhost:5173 http://localhost:5173 http://localhost:8080;"
+      : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self';";
+
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      const responseHeaders = details.responseHeaders || {};
+      responseHeaders['Content-Security-Policy'] = [csp];
+      callback({ responseHeaders });
+    });
+  } catch (e) {
+    // Si falla, no bloqueamos la app.
+  }
+
   createWindow();
 
   // En macOS, recrear ventana si se hace clic en el dock y no hay ventanas
@@ -503,6 +519,109 @@ ipcMain.handle('find-files', async (event, rootPath, patterns = []) => {
   }
 });
 
+// Buscar .bin de forma optimizada (prioriza carpetas típicas de output y limita profundidad/resultados)
+ipcMain.handle('find-bin-candidates', async (_event, rootPath, options = {}) => {
+  try {
+    if (!rootPath) return { ok: false, error: 'Ruta no proporcionada', matches: [] };
+    if (!fs.existsSync(rootPath)) return { ok: false, error: 'La ruta indicada no existe', matches: [] };
+    const stat = fs.statSync(rootPath);
+    if (!stat.isDirectory()) return { ok: false, error: 'La ruta debe ser una carpeta', matches: [] };
+
+    const maxResults = Math.max(1, Math.min(500, Number(options.maxResults || 200)));
+    const maxDepth = Math.max(1, Math.min(12, Number(options.maxDepth || 6)));
+    const maxEntries = Math.max(1000, Math.min(50000, Number(options.maxEntries || 20000)));
+
+    const skipDirs = new Set([
+      'node_modules', '.git', 'dist', 'build', 'out',
+      '.idea', '.vscode', '.gradle', '.mvn',
+      'target',
+      'toolchain', 'toolchains', 'sdk', 'sysroot'
+    ]);
+
+    const preferredDirNames = [
+      'release', 'releases', 'dist', 'output', 'out', 'bin',
+      'build', 'deploy', 'firmware', 'telecarga',
+      'app', 'Basic', 'src'
+    ];
+
+    const existsDir = (p) => {
+      try {
+        return fs.existsSync(p) && fs.statSync(p).isDirectory();
+      } catch {
+        return false;
+      }
+    };
+
+    const matches = [];
+    let entriesScanned = 0;
+
+    const pushIfBin = (fullPath) => {
+      if (!fullPath) return;
+      if (String(fullPath).toLowerCase().endsWith('.bin')) {
+        matches.push(fullPath);
+      }
+    };
+
+    const queue = [];
+    const enqueue = (dir, depth) => {
+      if (!dir) return;
+      queue.push({ dir, depth });
+    };
+
+    // 1) Encolar root
+    enqueue(rootPath, 0);
+
+    // 2) Encolar subcarpetas preferidas si existen (1 nivel)
+    for (const name of preferredDirNames) {
+      const candidate = path.join(rootPath, name);
+      if (existsDir(candidate)) enqueue(candidate, 1);
+    }
+
+    // BFS con límites
+    while (queue.length > 0) {
+      const item = queue.shift();
+      if (!item) continue;
+      const cur = item.dir;
+      const depth = item.depth;
+      if (depth > maxDepth) continue;
+
+      let dirents;
+      try {
+        dirents = fs.readdirSync(cur, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const d of dirents) {
+        entriesScanned++;
+        if (entriesScanned > maxEntries) {
+          return { ok: false, error: 'Límite de búsqueda alcanzado', matches };
+        }
+        const full = path.join(cur, d.name);
+        if (d.isDirectory()) {
+          if (skipDirs.has(d.name)) continue;
+          // Evitar profundizar demasiado en carpetas enormes si ya encontramos resultados
+          enqueue(full, depth + 1);
+        } else if (d.isFile()) {
+          pushIfBin(full);
+          if (matches.length >= maxResults) {
+            return { ok: true, matches };
+          }
+        }
+      }
+
+      // Si ya tenemos algo, no sigas explorando infinito: devuelve pronto.
+      if (matches.length > 0 && depth >= 2) {
+        return { ok: true, matches };
+      }
+    }
+
+    return { ok: true, matches };
+  } catch (error) {
+    return { ok: false, error: String(error), matches: [] };
+  }
+});
+
 // Heurística para encontrar archivos con definiciones de versión (#define VERSION, etc.)
 ipcMain.handle('find-version-file', async (event, rootPath, options = {}) => {
   try {
@@ -553,7 +672,14 @@ ipcMain.handle('find-version-file', async (event, rootPath, options = {}) => {
     const versionVariants = buildVersionVariants(versionBase);
     const specialPhrases = ['nombre version cliente', 'nombre versión cliente', 'nombre de la version cliente'];
 
-    const ignoredDirs = new Set(['.git', '.svn', '.hg', '.idea', 'node_modules', 'dist', 'build', 'out', 'target', 'bin', 'obj', 'vendor', 'coverage', '.gradle']);
+    const ignoredDirs = new Set([
+      '.git', '.svn', '.hg', '.idea',
+      'node_modules', 'dist', 'build', 'out', 'target', 'bin', 'obj', 'vendor', 'coverage', '.gradle',
+      // Toolchains/SDKs suelen traer miles de headers (png.h, etc.) y generan falsos positivos.
+      'toolchain', 'sysroot', 'sdk', 'packages', '.platformio', '.pio', '.espressif',
+      // Carpetas típicas de IDE/cache
+      '.vs', '.vscode', '.cache'
+    ]);
     const preferredNames = new Set([
       'appdef.h', 'appdefs.h', 'appdef.hpp', 'version.h', 'version.hpp', 'version.hh', 'versioninfo.h',
       'versions.h', 'versions.hpp', 'config_version.h', 'mainver.h', 'ver.h', 'app_version.h', 'build.h',
@@ -590,9 +716,74 @@ ipcMain.handle('find-version-file', async (event, rootPath, options = {}) => {
       const content = readChunk(fullPath);
       if (!content) return;
 
+      const lowerFullPath = fullPath.toLowerCase();
+      const fileBase = path.basename(fullPath).toLowerCase();
+      const relPathLower = normalizeText(path.relative(rootPath, fullPath)).replace(/\\/g, '/');
+
+      const hasAppVersionMacros =
+        /#define\s+APP_(?:MAIN|SUB|PATCH)_VER\b/i.test(content) ||
+        /\bAPP_(?:MAIN|SUB|PATCH)_VER\b/i.test(content);
+
+      const hasGenericVersionSignals =
+        /#define\s+VERSION\b/i.test(content) ||
+        /#define\s+\w*(?:MAJOR|MINOR|PATCH)\b/i.test(content) ||
+        /\bversion\b/i.test(content);
+
+      // Evitar headers típicos de SDK/toolchain si no contienen macros/versiones del proyecto.
+      const looksLikeToolchainPath =
+        /(?:^|[\\/])(toolchain|sysroot|mingw\d*|msys\d*|gcc|clang|arm-none-eabi|riscv|xtensa|windows kits|vcpkg|conan|\.platformio|\.pio|\.espressif)(?:[\\/]|$)/i
+          .test(lowerFullPath);
+      const looksLikeGenericInclude = /(?:^|\/)(include|inc)(?:\/|$)/i.test(relPathLower);
+      const isCommonLibraryHeader = new Set(['png.h']).has(fileBase);
+
+      if ((looksLikeToolchainPath || isCommonLibraryHeader) && !hasAppVersionMacros && !hasGenericVersionSignals) {
+        return;
+      }
+
       let score = 0;
       const reasons = [];
       const normalizedContent = normalizeText(content);
+
+      // Señal fuerte: macros esperadas por la app.
+      if (hasAppVersionMacros) {
+        score += 30;
+        reasons.push('Incluye macros APP_*_VER');
+      }
+
+      // Preferir archivos cercanos al root y rutas típicas del proyecto.
+      try {
+        const rel = path.relative(rootPath, fullPath);
+        const depth = rel ? rel.split(path.sep).filter(Boolean).length : 0;
+        if (Number.isFinite(depth)) {
+          const depthBoost = Math.max(0, 6 - depth);
+          if (depthBoost > 0) {
+            score += depthBoost;
+            reasons.push(`Cerca del root (profundidad ${depth})`);
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      if (/(^|\/)(src|source|sources|app|firmware|project)(\/|$)/i.test(relPathLower)) {
+        score += 2;
+        reasons.push('Dentro de carpeta típica de proyecto (src/app/firmware)');
+      }
+
+      // Penalizar rutas que suelen ser dependencias/SDKs, salvo que tengan APP_*_VER.
+      if (!hasAppVersionMacros) {
+        if (/(^|\/)(third_party|external|externals|deps|dep|vendor|lib|libs)(\/|$)/i.test(relPathLower)) {
+          score -= 6;
+          reasons.push('Penaliza carpeta de dependencias (third_party/vendor/deps)');
+        }
+        if (looksLikeToolchainPath) {
+          score -= 12;
+          reasons.push('Penaliza ruta de toolchain/SDK');
+        }
+        if (looksLikeGenericInclude) {
+          score -= 1;
+        }
+      }
 
       const hasSpecialPhrase = specialPhrases.some(phrase => normalizedContent.includes(phrase));
       if (hasSpecialPhrase) {
@@ -909,6 +1100,14 @@ ipcMain.handle('open-file-dialog', async () => {
       { name: 'Documentos', extensions: ['pdf', 'doc', 'docx'] },
       { name: 'Todos los archivos', extensions: ['*'] }
     ]
+  });
+  return result.filePaths;
+});
+
+ipcMain.handle('open-folder-dialog', async () => {
+  const { dialog } = require('electron');
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openDirectory']
   });
   return result.filePaths;
 });

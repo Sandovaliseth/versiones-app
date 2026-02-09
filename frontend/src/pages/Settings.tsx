@@ -85,7 +85,6 @@ const Settings = () => {
                   </label>
                   <Input
                     placeholder="Mi Empresa S.A."
-                    defaultValue="Versiones App Corp"
                   />
                 </div>
                 
@@ -95,7 +94,6 @@ const Settings = () => {
                   </label>
                   <Input
                     placeholder="https://api.versiones.com"
-                    defaultValue="http://localhost:8080/api"
                   />
                 </div>
 
@@ -148,13 +146,13 @@ const Settings = () => {
                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                       Nombre
                     </label>
-                    <Input placeholder="Juan" defaultValue="Usuario" />
+                    <Input placeholder="Juan" />
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                       Apellido
                     </label>
-                    <Input placeholder="Pérez" defaultValue="Demo" />
+                    <Input placeholder="Pérez" />
                   </div>
                 </div>
 
@@ -165,7 +163,6 @@ const Settings = () => {
                   <Input 
                     type="email" 
                     placeholder="juan.perez@empresa.com"
-                    defaultValue="usuario@demo.com"
                   />
                 </div>
 
@@ -173,7 +170,7 @@ const Settings = () => {
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                     Cargo
                   </label>
-                  <Input placeholder="Desarrollador Senior" defaultValue="Administrador del Sistema" />
+                  <Input placeholder="Desarrollador Senior" />
                 </div>
 
                 <div className="flex justify-end">

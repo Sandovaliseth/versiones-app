@@ -17,8 +17,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   createDirectory: (dirPath) => ipcRenderer.invoke('create-directory', dirPath),
   copyFile: (src, dest) => ipcRenderer.invoke('copy-file', src, dest),
   openFileDialog: () => ipcRenderer.invoke('open-file-dialog'),
+  openFolderDialog: () => ipcRenderer.invoke('open-folder-dialog'),
   // Buscar archivos dentro de una carpeta (por ejemplo: compile.py, .bin)
   findFiles: (rootPath, patterns) => ipcRenderer.invoke('find-files', rootPath, patterns),
+  findBinCandidates: (rootPath, options) => ipcRenderer.invoke('find-bin-candidates', rootPath, options),
   findVersionFile: (rootPath, options) => ipcRenderer.invoke('find-version-file', rootPath, options),
   computeMd5: (filePath) => ipcRenderer.invoke('compute-md5', filePath),
   getFileStat: (filePath) => ipcRenderer.invoke('get-file-stat', filePath),

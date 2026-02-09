@@ -15,7 +15,7 @@ import {
 import { cn } from '@/lib/utils';
 import { Version } from '@/types';
 import { storageService } from '@/services/storageService';
-import { mockVersiones, USE_MOCK_DATA } from '@/data/mockData';
+import { versionService } from '@/services/versionService';
 import { LoadingSpinner } from '@/components/ui';
 
 interface TimeSeriesData {
@@ -47,14 +47,16 @@ export default function Analytics() {
       setLoading(true);
       
       const storedVersiones = storageService.getVersiones();
-      if (storedVersiones) {
+      if (storedVersiones && storedVersiones.length >= 0) {
         setVersiones(storedVersiones);
-      } else if (USE_MOCK_DATA) {
-        await new Promise(resolve => setTimeout(resolve, 300));
-        setVersiones(mockVersiones);
+      } else {
+        // Si no hay datos locales, intentar leer del backend (sin datos demo)
+        const res = await versionService.getVersions();
+        setVersiones(Array.isArray(res?.content) ? res.content : []);
       }
     } catch (error) {
       console.error(`Error cargando analytics:`, error);
+      setVersiones([]);
     } finally {
       setLoading(false);
     }
@@ -81,29 +83,76 @@ export default function Analytics() {
     return distribution.filter(d => d.cantidad > 0);
   };
 
+  const parseCreatedAt = (v: Version): Date | null => {
+    const raw = (v as any).creadoEn || (v as any).createdAt || null;
+    if (raw) {
+      const d = new Date(raw);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    const yyyymmdd = (v as any).buildYyyymmdd;
+    if (typeof yyyymmdd === 'string' && /^\d{8}$/.test(yyyymmdd)) {
+      const d = new Date(`${yyyymmdd.slice(0, 4)}-${yyyymmdd.slice(4, 6)}-${yyyymmdd.slice(6, 8)}T00:00:00`);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    return null;
+  };
+
   const getVersionesPorMes = (): TimeSeriesData[] => {
     const meses = [`Ene`, `Feb`, `Mar`, `Abr`, `May`, `Jun`, `Jul`, `Ago`, `Sep`, `Oct`, `Nov`, `Dic`];
-    const datos: TimeSeriesData[] = [];
-    
+    const now = new Date();
+    const start = new Date(now);
+    start.setMonth(now.getMonth() - 5);
+    start.setHours(0, 0, 0, 0);
+
+    const buckets: { key: string; label: string; count: number }[] = [];
     for (let i = 0; i < 6; i++) {
-      const mes = (new Date().getMonth() - (5 - i) + 12) % 12;
-      datos.push({
-        fecha: meses[mes],
-        versiones: Math.floor(Math.random() * 10) + 3
-      });
+      const d = new Date(start);
+      d.setMonth(start.getMonth() + i);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      buckets.push({ key, label: meses[d.getMonth()], count: 0 });
     }
-    
-    return datos;
+
+    versiones.forEach(v => {
+      const created = parseCreatedAt(v);
+      if (!created) return;
+      const key = `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, '0')}`;
+      const bucket = buckets.find(b => b.key === key);
+      if (bucket) bucket.count++;
+    });
+
+    return buckets.map(b => ({ fecha: b.label, versiones: b.count }));
   };
 
   const calcularMetricas = () => {
-    const tiempoPromedio = `4.2 días`;
-    const tasaExito = versiones.length > 0 
+    const now = new Date();
+    const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const prev = new Date(now);
+    prev.setMonth(now.getMonth() - 1);
+    const prevMonthKey = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
+
+    const monthCounts = new Map<string, number>();
+    versiones.forEach(v => {
+      const d = parseCreatedAt(v);
+      if (!d) return;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      monthCounts.set(key, (monthCounts.get(key) || 0) + 1);
+    });
+
+    const versionesEsteMes = monthCounts.get(thisMonthKey) || 0;
+    const versionesMesAnterior = monthCounts.get(prevMonthKey) || 0;
+
+    const tasaExito = versiones.length > 0
       ? Math.round((versiones.filter(v => v.estado === `Published`).length / versiones.length) * 100)
       : 0;
-    const versionesEsteMes = Math.floor(Math.random() * 15) + 8;
-    const tendencia = `+12%`;
-    const cambioMes = Math.random() > 0.5;
+
+    const base = Math.max(1, versionesMesAnterior);
+    const delta = versionesEsteMes - versionesMesAnterior;
+    const tendenciaPct = Math.round((delta / base) * 100);
+    const cambioMes = delta >= 0;
+    const tendencia = `${cambioMes ? '+' : ''}${tendenciaPct}%`;
+
+    // Sin datos reales de tiempos por etapa, se deja como N/D.
+    const tiempoPromedio = `N/D`;
 
     return { tiempoPromedio, tasaExito, versionesEsteMes, tendencia, cambioMes };
   };

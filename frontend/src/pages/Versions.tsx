@@ -11,7 +11,6 @@ import {
 import { Card, Badge, Input, LoadingSpinner } from '@/components/ui';
 import { Version, VersionEstado } from '@/types';
 import { storageService } from '@/services/storageService';
-import { mockVersiones, USE_MOCK_DATA } from '@/data/mockData';
 import { useToast } from '@/components/ui/Toast';
 import { useToastContext } from '@/components/layout/MainLayout';
 import CrearVersionModal from '@/components/versiones/CrearVersionModal';
@@ -97,10 +96,6 @@ const Versions = () => {
       if (storedVersiones && storedVersiones.length > 0) {
         console.log('✅ Versiones cargadas desde localStorage');
         setVersions(storedVersiones);
-      } else if (USE_MOCK_DATA) {
-        // Inicializar con datos mock si no hay nada guardado
-        console.log('📊 Inicializando con datos mock');
-        setVersions(mockVersiones);
       } else {
         setVersions([]);
       }
@@ -222,19 +217,26 @@ const Versions = () => {
 
   const handleCrearVersion = async (versionData: CrearVersionData) => {
     try {
+      const cliente = (versionData.cliente || '').trim();
+      const responsable = (versionData.responsable || '').trim();
+
+      if (!cliente) {
+        throw new Error('Debe indicar el cliente.');
+      }
+
       // Construir el número de versión desde los campos del formulario
       const numeroVersion = `${versionData.versionBase}.${versionData.versionAumento}.${versionData.build}`;
       const nombreVersion = versionData.nombreVersionCliente || `Versión ${numeroVersion}`;
       
       // Crear nueva versión
       const nuevaVersion = storageService.addVersion({
-        cliente: versionData.cliente || 'Sistema Principal',
+        cliente,
         nombre: nombreVersion,
         numeroVersion: numeroVersion,
         buildYyyymmdd: new Date().toISOString().slice(0, 10).replace(/-/g, ''),
         outlookSubject: (versionData as any).outlookSubject || undefined,
         estado: 'Draft' as VersionEstado,
-        responsable: versionData.responsable || 'Usuario'
+        responsable
       });
 
       console.log('✅ Versión creada exitosamente:', nuevaVersion);

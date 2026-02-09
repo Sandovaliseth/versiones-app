@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS version (
   cliente TEXT NOT NULL,
   nombre TEXT NOT NULL,
   numero_version TEXT NOT NULL,
-  build_yyyymmdd TEXT NOT NULL,
+  build_yyyymmdd TEXT NOT NULL CHECK (length(build_yyyymmdd) = 8),
   estado TEXT NOT NULL CHECK (estado IN ('Draft','Ready','Published','Sealed')),
   responsable TEXT NOT NULL,
   correlation_id TEXT,
@@ -26,5 +26,6 @@ CREATE TABLE IF NOT EXISTS version (
   branch TEXT,
   release_notes_path TEXT,
   creado_en TEXT NOT NULL,
-  actualizado_en TEXT
+  actualizado_en TEXT NOT NULL,
+  UNIQUE (cliente, nombre, numero_version, build_yyyymmdd)
 );
